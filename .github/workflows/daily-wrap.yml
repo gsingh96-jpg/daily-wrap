@@ -260,7 +260,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+      url: ${{ steps.deploy.outputs.page_url || steps.deploy_retry.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
 
@@ -281,27 +281,37 @@ jobs:
           cp cover.png site/cover.png
           ls -la site
 
-      # These two must move together. The old pair -- upload-pages-artifact@v3
-      # (v3.0.1, Feb 2024) and deploy-pages@v4 (v4.0.5, Mar 2024) -- is the
-      # combination the docs bless, and it worked for months, but it has failed
-      # every run since 24 Nov with:
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      # deploy-pages loses an intermittent race. It lists the run's artifacts
+      # once, about a second after the upload above finalises, and sometimes the
+      # listing has not caught up yet:
       #
       #   Found 1 artifact(s)
       #   Error: No artifacts named "github-pages" were found for this workflow
       #   run. Ensure artifacts are uploaded with actions/upload-artifact@v4 or
       #   later.
       #
-      # The one artifact it does see is the build job's run-<date>, uploaded by
-      # a current upload-artifact; the pages artifact is written by the old
-      # upload-artifact that v3.0.1 pins and is no longer visible to the
-      # reader. Hence current majors on both sides rather than one.
+      # The one artifact it sees is the build job's run-<date>, uploaded seconds
+      # earlier. The github-pages artifact is there -- it shows up on the run
+      # afterwards -- and deploy-pages makes a single list call with no retry.
+      # The upload hint in the message is misleading: this exact pair of action
+      # versions failed on 24, 25 and 30 Nov and succeeded on 26 Nov and on
+      # every December run, which a version incompatibility would not do.
       #
-      # upload-pages-artifact v4 stopped including dotfiles. Harmless here --
-      # the site is only feed.xml, index.html and cover.png, no .nojekyll --
-      # otherwise this would need include-hidden-files: true.
-      - uses: actions/upload-pages-artifact@v5
-        with:
-          path: site
-
+      # So: on failure, wait for the listing to settle and try once more. When
+      # it fails this way it fails before creating a deployment, so the retry
+      # starts clean. Pass or fail, the job's outcome is the retry's.
       - id: deploy
-        uses: actions/deploy-pages@v5
+        uses: actions/deploy-pages@v4
+        continue-on-error: true
+
+      - name: Wait for the artifact listing to catch up
+        if: steps.deploy.outcome == 'failure'
+        run: sleep 30
+
+      - id: deploy_retry
+        if: steps.deploy.outcome == 'failure'
+        uses: actions/deploy-pages@v4
